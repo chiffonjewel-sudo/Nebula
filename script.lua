@@ -261,11 +261,11 @@ end
 -- BUTTONS
 --========================================
 
-local function CreateButton(parent, title, position, size, callback)
+local function CreateButton(parent, title, position, size, callback, baseColor, hoverColor)
     local button = Instance.new("TextButton")
     button.Size = size
     button.Position = position
-    button.BackgroundColor3 = Color3.fromRGB(32, 25, 42)
+    button.BackgroundColor3 = baseColor or Color3.fromRGB(32, 25, 42)
     button.BorderSizePixel = 0
     button.Text = title
     button.TextColor3 = Config.Text
@@ -280,14 +280,14 @@ local function CreateButton(parent, title, position, size, callback)
     button.MouseEnter:Connect(function()
         if Destroyed then return end
         TweenService:Create(button, TweenInfo.new(0.2), {
-            BackgroundColor3 = Color3.fromRGB(70, 38, 95)
+            BackgroundColor3 = hoverColor or Color3.fromRGB(70, 38, 95)
         }):Play()
     end)
 
     button.MouseLeave:Connect(function()
         if Destroyed then return end
         TweenService:Create(button, TweenInfo.new(0.2), {
-            BackgroundColor3 = Color3.fromRGB(32, 25, 42)
+            BackgroundColor3 = baseColor or Color3.fromRGB(32, 25, 42)
         }):Play()
     end)
 
@@ -348,10 +348,11 @@ local Launcher = CreateButton(
     "N E B U L A",
     UDim2.new(0.5, -140, 0, 12),
     UDim2.fromOffset(280, 36),
-    nil
+    nil,
+    Color3.fromRGB(0, 0, 0),
+    Color3.fromRGB(22, 19, 30)
 )
 
-Launcher.BackgroundColor3 = Color3.fromRGB(16, 13, 24)
 Launcher.TextColor3 = Config.LightPurple
 Launcher.TextSize = 10
 
