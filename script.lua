@@ -339,19 +339,131 @@ end
 
 --========================================
 -- FLOATING LAUNCHER
+-- Fully rounded pill: ping on the left,
+-- FPS on the right, name in the middle.
 --========================================
 
 local Launcher = CreateButton(
     ScreenGui,
     "N E B U L A",
-    UDim2.new(0.5, -75, 0, 12),
-    UDim2.fromOffset(150, 34),
+    UDim2.new(0.5, -140, 0, 12),
+    UDim2.fromOffset(280, 36),
     nil
 )
 
 Launcher.BackgroundColor3 = Color3.fromRGB(16, 13, 24)
 Launcher.TextColor3 = Config.LightPurple
-Stroke(Launcher, Config.Purple, 0.25)
+Launcher.TextSize = 10
+
+local LauncherCorner = Launcher:FindFirstChildOfClass("UICorner")
+if LauncherCorner then
+    LauncherCorner.CornerRadius = UDim.new(1, 0)
+end
+
+local LauncherStroke = Stroke(Launcher, Config.Purple, 0.35)
+LauncherStroke.Thickness = 1.5
+
+local function StatDot(side)
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.fromOffset(7, 7)
+    dot.Position = side == "left"
+        and UDim2.new(0, 14, 0.5, -3)
+        or UDim2.new(1, -21, 0.5, -3)
+    dot.BackgroundColor3 = Config.Muted
+    dot.BorderSizePixel = 0
+    dot.Parent = Launcher
+    Corner(dot, 4)
+    return dot
+end
+
+local PingDot = StatDot("left")
+local FpsDot = StatDot("right")
+
+local PingLabel = Text(
+    Launcher,
+    "- MS",
+    10,
+    Config.Muted,
+    UDim2.new(0, 27, 0, 0),
+    UDim2.new(0, 60, 1, 0)
+)
+
+local FpsLabel = Text(
+    Launcher,
+    "- FPS",
+    10,
+    Config.Muted,
+    UDim2.new(1, -87, 0, 0),
+    UDim2.new(0, 60, 1, 0)
+)
+
+FpsLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+--========================================
+-- LIVE STATS (PING / FPS)
+--========================================
+
+local StatsService = game:GetService("Stats")
+local RunService = game:GetService("RunService")
+
+local GoodColor = Color3.fromRGB(85, 255, 140)
+local WarnColor = Color3.fromRGB(255, 200, 80)
+local BadColor = Color3.fromRGB(255, 85, 100)
+
+local FrameCount = 0
+
+Connect(RunService.Heartbeat, function()
+    FrameCount = FrameCount + 1
+end)
+
+local function ReadPing()
+    local ok, value = pcall(function()
+        return StatsService.Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+
+    if ok and type(value) == "number" then
+        return math.floor(value + 0.5)
+    end
+
+    return nil
+end
+
+task.spawn(function()
+    local lastTick = os.clock()
+
+    while not Destroyed do
+        task.wait(0.5)
+
+        if Destroyed then break end
+
+        local now = os.clock()
+        local fps = math.floor(
+            FrameCount / math.max(now - lastTick, 0.01) + 0.5
+        )
+        lastTick = now
+        FrameCount = 0
+
+        local ping = ReadPing()
+
+        if ping then
+            PingLabel.Text = ping .. " MS"
+            PingLabel.TextColor3 =
+                ping < 60 and GoodColor
+                or ping < 130 and WarnColor
+                or BadColor
+            PingDot.BackgroundColor3 = PingLabel.TextColor3
+        else
+            PingLabel.Text = "- MS"
+        end
+
+        FpsLabel.Text = fps .. " FPS"
+        FpsLabel.TextColor3 =
+            fps >= 55 and GoodColor
+            or fps >= 30 and WarnColor
+            or BadColor
+        FpsDot.BackgroundColor3 = FpsLabel.TextColor3
+    end
+end)
 
 --========================================
 -- MAIN WINDOW
@@ -404,17 +516,33 @@ end
 
 --========================================
 -- OPEN / CLOSE
--- The whole window animates together:
--- background, text, icons and borders all
--- fade as one, plus a scale pop and slide.
+-- Morph: the window starts on the launcher
+-- pill's exact rect (so the pill becomes
+-- the menu), grows out of it, and the
+-- content washes in as it grows.
 --========================================
 
 local FadeValue = Instance.new("NumberValue")
 FadeValue.Value = 0
 
 local FadeTargets = {}
-local ActiveTween = nil
+local ActiveTweens = {}
 local AnimationId = 0
+
+local RestSize = UDim2.fromOffset(790, 490)
+local RestPosition = UDim2.fromScale(0.5, 0.5)
+
+-- The launcher pill's rect in window space.
+-- Divided by BaseScale so the scaled window
+-- still lands exactly on the unscaled pill.
+local function PillSize()
+    return UDim2.fromOffset(
+        math.floor(280 / BaseScale),
+        math.floor(36 / BaseScale)
+    )
+end
+
+local PillPosition = UDim2.new(0.5, 0, 0, 30)
 
 local function CollectFadeTargets()
     local targets = {}
@@ -450,18 +578,21 @@ local function CollectFadeTargets()
         end
     end
 
-    AddTarget(Window)
-
+    -- The window's own background and border stay opaque so
+    -- the pill rect hands off seamlessly to the launcher;
+    -- only its children take part in the fade.
     for _, object in ipairs(Window:GetDescendants()) do
-        AddTarget(object)
+        if not (object:IsA("UIStroke") and object.Parent == Window) then
+            AddTarget(object)
+        end
     end
 
     return targets
 end
 
 local function ApplyFade(alpha)
-    -- Clamped so the opening Back easing can overshoot past 1
-    -- for the scale pop without inverting transparencies.
+    -- Clamped so an overshooting easing can never push
+    -- transparencies past their resting values.
     local hidden = math.clamp(1 - alpha, 0, 1)
 
     for _, target in ipairs(FadeTargets) do
@@ -495,10 +626,8 @@ local function ApplyFade(alpha)
         end
     end
 
-    -- Scale and slide follow the raw value so the opening
-    -- Back easing can overshoot slightly for a clean pop.
-    Scale.Scale = BaseScale * (0.92 + 0.08 * alpha)
-    Window.Position = UDim2.new(0.5, 0, 0.5, -14 * hidden)
+    -- Scale and position belong to the morph tween below,
+    -- so this only ever touches transparencies.
 end
 
 Connect(FadeValue.Changed, function(alpha)
@@ -506,14 +635,60 @@ Connect(FadeValue.Changed, function(alpha)
     ApplyFade(alpha)
 end)
 
+local function CancelAnimations()
+    for _, tween in ipairs(ActiveTweens) do
+        tween:Cancel()
+    end
+
+    ActiveTweens = {}
+end
+
+local function Track(tween, id)
+    table.insert(ActiveTweens, tween)
+
+    tween.Completed:Connect(function()
+        if id ~= AnimationId or Destroyed then return end
+
+        for i, active in ipairs(ActiveTweens) do
+            if active == tween then
+                table.remove(ActiveTweens, i)
+                break
+            end
+        end
+    end)
+
+    tween:Play()
+
+    return tween
+end
+
+local function FinishAnimation(id, opening)
+    if id ~= AnimationId or Destroyed then return end
+
+    Animating = false
+
+    Window.Size = RestSize
+    Window.Position = RestPosition
+
+    if opening then
+        Launcher.Visible = false
+    else
+        Window.Visible = false
+        Launcher.Visible = true
+    end
+
+    -- Restore resting transparencies while hidden so the
+    -- next open collects correct base values, then let
+    -- UpdateScale re-apply the viewport scale.
+    ApplyFade(1)
+    UpdateScale()
+end
+
 local function StartWindowAnimation(opening)
     AnimationId = AnimationId + 1
     local id = AnimationId
 
-    if ActiveTween then
-        ActiveTween:Cancel()
-        ActiveTween = nil
-    end
+    CancelAnimations()
 
     -- Capture resting transparencies only while at rest (never
     -- mid-animation, when values are partially faded). Reusing
@@ -523,42 +698,95 @@ local function StartWindowAnimation(opening)
         FadeTargets = CollectFadeTargets()
     end
 
-    if opening then
-        ApplyFade(FadeValue.Value)
-        Window.Visible = true
-    end
-
     Animating = true
 
-    local tween = TweenService:Create(
-        FadeValue,
-        TweenInfo.new(
-            opening and 0.35 or 0.22,
-            opening and Enum.EasingStyle.Back or Enum.EasingStyle.Quad,
-            opening and Enum.EasingDirection.Out or Enum.EasingDirection.In
-        ),
-        { Value = opening and 1 or 0 }
-    )
-
-    ActiveTween = tween
-
-    tween.Completed:Connect(function()
-        if id ~= AnimationId or Destroyed then return end
-
-        ActiveTween = nil
-        Animating = false
-
-        if opening then
-            ApplyFade(1)
-        else
-            -- Hide first, then restore resting transparencies so
-            -- the next collection reads correct base values.
-            Window.Visible = false
-            ApplyFade(1)
+    if opening then
+        -- Grow out of the launcher pill's exact rect so the
+        -- pill visually becomes the menu. Only reset the rect
+        -- when fully closed; an interrupted close resumes
+        -- from wherever the window currently is.
+        if not Window.Visible then
+            Window.Size = PillSize()
+            Window.Position = PillPosition
         end
-    end)
 
-    tween:Play()
+        Window.Visible = true
+        Launcher.Visible = false
+
+        -- Children start hidden; the window background stays
+        -- opaque, so the pill hands off seamlessly.
+        ApplyFade(FadeValue.Value)
+
+        local morph = Track(
+            TweenService:Create(
+                Window,
+                TweenInfo.new(
+                    0.5,
+                    Enum.EasingStyle.Back,
+                    Enum.EasingDirection.Out
+                ),
+                { Size = RestSize, Position = RestPosition }
+            ),
+            id
+        )
+
+        morph.Completed:Connect(function()
+            FinishAnimation(id, true)
+        end)
+
+        -- Content washes in a beat later, once the window has
+        -- mostly grown, so nothing looks squished.
+        task.delay(0.15, function()
+            if id ~= AnimationId or Destroyed then return end
+
+            Track(
+                TweenService:Create(
+                    FadeValue,
+                    TweenInfo.new(
+                        0.35,
+                        Enum.EasingStyle.Quad,
+                        Enum.EasingDirection.Out
+                    ),
+                    { Value = 1 }
+                ),
+                id
+            )
+        end)
+    else
+        Launcher.Visible = true
+
+        -- Content dissolves first, then the shell collapses
+        -- back into the pill.
+        Track(
+            TweenService:Create(
+                FadeValue,
+                TweenInfo.new(
+                    0.16,
+                    Enum.EasingStyle.Quad,
+                    Enum.EasingDirection.In
+                ),
+                { Value = 0 }
+            ),
+            id
+        )
+
+        local morph = Track(
+            TweenService:Create(
+                Window,
+                TweenInfo.new(
+                    0.3,
+                    Enum.EasingStyle.Quad,
+                    Enum.EasingDirection.In
+                ),
+                { Size = PillSize(), Position = PillPosition }
+            ),
+            id
+        )
+
+        morph.Completed:Connect(function()
+            FinishAnimation(id, false)
+        end)
+    end
 end
 
 local function ToggleWindow()
