@@ -78,6 +78,7 @@ ScreenGui.Parent = PlayerGui
 
 local Destroyed = false
 local IsOpen = false
+local Animating = false
 local Connections = {}
 
 local function Connect(signal, callback)
@@ -359,11 +360,12 @@ Stroke(Launcher, Config.Purple, 0.25)
 local Window = NewFrame(
     ScreenGui,
     UDim2.fromOffset(790, 490),
-    UDim2.new(0.5, -395, 0.5, -245),
+    UDim2.fromScale(0.5, 0.5),
     Config.Background
 )
 
 Window.Name = "MainWindow"
+Window.AnchorPoint = Vector2.new(0.5, 0.5)
 Window.Visible = false
 Window.ClipsDescendants = true
 Corner(Window, 16)
@@ -372,17 +374,23 @@ Stroke(Window, Color3.fromRGB(90, 65, 110), 0.65)
 local Scale = Instance.new("UIScale")
 Scale.Parent = Window
 
+local BaseScale = 1
+
 local function UpdateScale()
     local camera = workspace.CurrentCamera
     if not camera then return end
 
     local viewport = camera.ViewportSize
 
-    Scale.Scale = math.clamp(
+    BaseScale = math.clamp(
         math.min((viewport.X - 30) / 790, (viewport.Y - 30) / 490, 1),
         0.5,
         1
     )
+
+    if not Animating then
+        Scale.Scale = BaseScale
+    end
 end
 
 UpdateScale()
@@ -396,33 +404,169 @@ end
 
 --========================================
 -- OPEN / CLOSE
+-- The whole window animates together:
+-- background, text, icons and borders all
+-- fade as one, plus a scale pop and slide.
 --========================================
+
+local FadeValue = Instance.new("NumberValue")
+FadeValue.Value = 0
+
+local FadeTargets = {}
+local ActiveTween = nil
+local AnimationId = 0
+
+local function CollectFadeTargets()
+    local targets = {}
+
+    local function AddTarget(object)
+        if object:IsA("GuiObject") then
+            local target = {
+                Object = object,
+                Background = object.BackgroundTransparency
+            }
+
+            if object:IsA("TextLabel")
+                or object:IsA("TextButton")
+                or object:IsA("TextBox") then
+                target.Text = object.TextTransparency
+            end
+
+            if object:IsA("ImageLabel")
+                or object:IsA("ImageButton") then
+                target.Image = object.ImageTransparency
+            end
+
+            if object:IsA("ScrollingFrame") then
+                target.ScrollBar = object.ScrollBarImageTransparency
+            end
+
+            table.insert(targets, target)
+        elseif object:IsA("UIStroke") then
+            table.insert(targets, {
+                Object = object,
+                Stroke = object.Transparency
+            })
+        end
+    end
+
+    AddTarget(Window)
+
+    for _, object in ipairs(Window:GetDescendants()) do
+        AddTarget(object)
+    end
+
+    return targets
+end
+
+local function ApplyFade(alpha)
+    -- Clamped so the opening Back easing can overshoot past 1
+    -- for the scale pop without inverting transparencies.
+    local hidden = math.clamp(1 - alpha, 0, 1)
+
+    for _, target in ipairs(FadeTargets) do
+        local object = target.Object
+
+        if object.Parent then
+            if target.Background then
+                object.BackgroundTransparency =
+                    target.Background + (1 - target.Background) * hidden
+            end
+
+            if target.Text then
+                object.TextTransparency =
+                    target.Text + (1 - target.Text) * hidden
+            end
+
+            if target.Image then
+                object.ImageTransparency =
+                    target.Image + (1 - target.Image) * hidden
+            end
+
+            if target.Stroke then
+                object.Transparency =
+                    target.Stroke + (1 - target.Stroke) * hidden
+            end
+
+            if target.ScrollBar then
+                object.ScrollBarImageTransparency =
+                    target.ScrollBar + (1 - target.ScrollBar) * hidden
+            end
+        end
+    end
+
+    -- Scale and slide follow the raw value so the opening
+    -- Back easing can overshoot slightly for a clean pop.
+    Scale.Scale = BaseScale * (0.92 + 0.08 * alpha)
+    Window.Position = UDim2.new(0.5, 0, 0.5, -14 * hidden)
+end
+
+Connect(FadeValue.Changed, function(alpha)
+    if Destroyed then return end
+    ApplyFade(alpha)
+end)
+
+local function StartWindowAnimation(opening)
+    AnimationId = AnimationId + 1
+    local id = AnimationId
+
+    if ActiveTween then
+        ActiveTween:Cancel()
+        ActiveTween = nil
+    end
+
+    -- Capture resting transparencies only while at rest (never
+    -- mid-animation, when values are partially faded). Reusing
+    -- the old targets mid-animation keeps interrupted toggles
+    -- smooth, and staleness self-heals on the next at-rest start.
+    if #FadeTargets == 0 or not Animating then
+        FadeTargets = CollectFadeTargets()
+    end
+
+    if opening then
+        ApplyFade(FadeValue.Value)
+        Window.Visible = true
+    end
+
+    Animating = true
+
+    local tween = TweenService:Create(
+        FadeValue,
+        TweenInfo.new(
+            opening and 0.35 or 0.22,
+            opening and Enum.EasingStyle.Back or Enum.EasingStyle.Quad,
+            opening and Enum.EasingDirection.Out or Enum.EasingDirection.In
+        ),
+        { Value = opening and 1 or 0 }
+    )
+
+    ActiveTween = tween
+
+    tween.Completed:Connect(function()
+        if id ~= AnimationId or Destroyed then return end
+
+        ActiveTween = nil
+        Animating = false
+
+        if opening then
+            ApplyFade(1)
+        else
+            -- Hide first, then restore resting transparencies so
+            -- the next collection reads correct base values.
+            Window.Visible = false
+            ApplyFade(1)
+        end
+    end)
+
+    tween:Play()
+end
 
 local function ToggleWindow()
     if Destroyed then return end
 
     IsOpen = not IsOpen
 
-    if IsOpen then
-        Window.Visible = true
-        Window.BackgroundTransparency = 1
-
-        TweenService:Create(Window, TweenInfo.new(0.3), {
-            BackgroundTransparency = 0
-        }):Play()
-    else
-        local tween = TweenService:Create(Window, TweenInfo.new(0.2), {
-            BackgroundTransparency = 1
-        })
-
-        tween:Play()
-
-        tween.Completed:Connect(function()
-            if not IsOpen and not Destroyed then
-                Window.Visible = false
-            end
-        end)
-    end
+    StartWindowAnimation(IsOpen)
 end
 
 Launcher.MouseButton1Click:Connect(ToggleWindow)
